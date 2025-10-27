@@ -27,13 +27,20 @@ specific with the paramters. For instance, if you decide to run multiple
 instances at the same time then you should probably specifify different
 templates, outputs and pid files for each.
 
+## Requirements ##
+- Python 3.8 or higher
+- boto3 (AWS SDK for Python v3)
+- mako templating engine
+
 ## Installation ##
-Run `sudo python setup.py install` and if everything goes well you're ready to
+Run `sudo python3 setup.py install` and if everything goes well you're ready to
 configure (if you have complex needs) and run the update-haproxy.py command.
 
 OR
 
-``sudo pip install git+https://github.com/markcaudill/haproxy-autoscale``
+``sudo pip3 install git+https://github.com/markcaudill/haproxy-autoscale``
+
+**Note:** For Python 2 support, use version 0.5.1 or earlier.
 
 ## Configuration ##
 Most of the configuration is done via command line options. The only
@@ -105,9 +112,9 @@ job. Ideally it would be run every minute.
 
 Example:
 
-    /usr/bin/python update-haproxy.py --access-key='SOMETHING' --secret-key='SoMeThInGeLsE' --security-group='webheads' 'tomcat-servers'
+    /usr/bin/python3 update-haproxy.py --access-key='SOMETHING' --secret-key='SoMeThInGeLsE' --security-group='webheads' 'tomcat-servers'
 
-    /usr/bin/python update-haproxy.py --access-key='SOMETHING' --secret-key='SoMeThInGeLsE' --security-group='webheads' 'tomcat-servers' --safe-mode
+    /usr/bin/python3 update-haproxy.py --access-key='SOMETHING' --secret-key='SoMeThInGeLsE' --security-group='webheads' 'tomcat-servers' --safe-mode
 
 ## Changelog ##
 * v0.1 - Initial release.
@@ -125,3 +132,11 @@ Example:
 * version 0.5.1 - Add --delay option.
                   If specified, instances that were just created within DELAY seconds are not added into haproxy conf.
                   Use when you want to give it some time to make sure the service on the instance is up and running before adding it into haproxy.
+* version 0.6.0 - **BREAKING CHANGE** - Migrated to Python 3.8+ and boto3.
+                  - Replaced boto with boto3 (AWS SDK v3)
+                  - Updated all code for Python 3 compatibility
+                  - Improved error handling with specific exception types
+                  - Added timezone-aware datetime handling
+                  - Added region support to failover script
+                  - Fixed file operations to use context managers
+                  - See UPGRADE.md for migration guide

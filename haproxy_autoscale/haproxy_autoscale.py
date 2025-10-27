@@ -1,12 +1,12 @@
-from boto.ec2 import EC2Connection, get_region
-import boto.exception
+import boto3
+from botocore.exceptions import ClientError, NoCredentialsError
 import logging
 import subprocess
-import urllib2
+import urllib.request
 from mako.template import Template
-from datetime import datetime
+from datetime import datetime, timezone
 
-__version__ = '0.5.1'
+__version__ = '0.6.0'
 
 
 def get_self_instance_id():
@@ -14,20 +14,28 @@ def get_self_instance_id():
     Get this instance's id.
     '''
     logging.debug('get_self_instance_id()')
-    response = urllib2.urlopen('http://169.254.169.254/1.0/meta-data/instance-id')
-    instance_id = response.read()
+    response = urllib.request.urlopen('http://169.254.169.254/1.0/meta-data/instance-id')
+    instance_id = response.read().decode('utf-8')
     return instance_id
 
 
-def steal_elastic_ip(access_key=None, secret_key=None, ip=None):
+def steal_elastic_ip(access_key=None, secret_key=None, ip=None, region=None):
     '''
     Assign an elastic IP to this instance.
     '''
     logging.debug('steal_elastic_ip()')
     instance_id = get_self_instance_id()
-    conn = EC2Connection(aws_access_key_id=access_key,
-                         aws_secret_access_key=secret_key)
-    conn.associate_address(instance_id=instance_id, public_ip=ip)
+
+    # Create EC2 client with credentials if provided
+    if access_key and secret_key:
+        ec2 = boto3.client('ec2',
+                          aws_access_key_id=access_key,
+                          aws_secret_access_key=secret_key,
+                          region_name=region)
+    else:
+        ec2 = boto3.client('ec2', region_name=region)
+
+    ec2.associate_address(InstanceId=instance_id, PublicIp=ip)
 
 
 def get_running_instances(access_key=None, secret_key=None, security_group=None, region=None, safe_mode=False, delay=0):
@@ -37,30 +45,63 @@ def get_running_instances(access_key=None, secret_key=None, security_group=None,
     logging.debug('get_running_instances()')
 
     instances_all_regions_list = []
-    if region is None:
-        conn = EC2Connection(aws_access_key_id=access_key,
-                             aws_secret_access_key=secret_key)
-        ec2_region_list = conn.get_all_regions()
-    else:
-        ec2_region_list = [get_region(region)]
 
-    for region in ec2_region_list:
-        conn = EC2Connection(aws_access_key_id=access_key,
-                             aws_secret_access_key=secret_key,
-                             region=region)
+    # Get list of regions
+    if region is None:
+        if access_key and secret_key:
+            ec2_client = boto3.client('ec2',
+                                     aws_access_key_id=access_key,
+                                     aws_secret_access_key=secret_key)
+        else:
+            ec2_client = boto3.client('ec2')
+
+        regions = ec2_client.describe_regions()['Regions']
+        region_names = [r['RegionName'] for r in regions]
+    else:
+        region_names = [region]
+
+    for region_name in region_names:
+        # Create EC2 resource for this region
+        if access_key and secret_key:
+            ec2 = boto3.resource('ec2',
+                                region_name=region_name,
+                                aws_access_key_id=access_key,
+                                aws_secret_access_key=secret_key)
+        else:
+            ec2 = boto3.resource('ec2', region_name=region_name)
 
         running_instances = []
-        date_format = '%Y-%m-%dT%H:%M:%S.%fZ'
         try:
-            for s in conn.get_all_security_groups():
-                if s.name == security_group:
-                    running_instances.extend([
-                        i for i in s.instances()
-                        if i.state == 'running' and (
-                            datetime.utcnow() - datetime.strptime(i.launch_time, date_format)).seconds > delay
-                    ])
-        except boto.exception.EC2ResponseError:
-            logging.error('Region [' + region.name + '] inaccessible')
+            # Filter instances by security group and running state
+            instances = ec2.instances.filter(
+                Filters=[
+                    {'Name': 'instance.group-name', 'Values': [security_group]},
+                    {'Name': 'instance-state-name', 'Values': ['running']}
+                ]
+            )
+
+            for instance in instances:
+                # Check if instance has been running longer than delay
+                if delay > 0:
+                    launch_time = instance.launch_time
+                    # Ensure launch_time is timezone-aware
+                    if launch_time.tzinfo is None:
+                        launch_time = launch_time.replace(tzinfo=timezone.utc)
+                    now = datetime.now(timezone.utc)
+                    time_running = (now - launch_time).total_seconds()
+
+                    if time_running > delay:
+                        running_instances.append(instance)
+                else:
+                    running_instances.append(instance)
+
+        except ClientError as e:
+            logging.error('Region [%s] inaccessible: %s', region_name, str(e))
+            if safe_mode:
+                logging.error('Safe mode enabled. No new haproxy cfg is generated. Exit now.')
+                exit(1)
+        except NoCredentialsError:
+            logging.error('No AWS credentials found')
             if safe_mode:
                 logging.error('Safe mode enabled. No new haproxy cfg is generated. Exit now.')
                 exit(1)
@@ -73,7 +114,7 @@ def get_running_instances(access_key=None, secret_key=None, security_group=None,
 
 
 def exists_empty_security_group(instances):
-    for sg, instances in instances.iteritems():
+    for sg, instances in instances.items():
         if not instances:
             logging.error('There is no instance in security group %s', sg)
             return True
@@ -87,15 +128,16 @@ def file_contents(filename=None, content=None):
     '''
     logging.debug('file_contents()')
     if content:
-        f = open(filename, 'w')
-        f.write(content)
-        f.close()
+        with open(filename, 'w') as f:
+            f.write(content)
 
     try:
-        f = open(filename, 'r')
-        text = f.read()
-        f.close()
-    except:
+        with open(filename, 'r') as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = None
+    except IOError as e:
+        logging.warning('Error reading file %s: %s', filename, str(e))
         text = None
 
     return text
@@ -178,7 +220,7 @@ class Backends(object):
             for key in self.required_keys:
                 if key not in instance.tags:
                     instance.missing_tags.append(key)
-            if len(instance.missing_tags) is 0:
+            if len(instance.missing_tags) == 0:
                 self.included_instances.append(instance)
                 app_name = instance.tags['AppName']
                 prefix_str = ''
@@ -227,7 +269,7 @@ class Backends(object):
         for backend in self.all_backends:
             return_str = return_str + ("\n\n%s\nbackend %s"
                                        % (self.comment, backend))
-            for key, value in template.iteritems():
+            for key, value in template.items():
                 return_str = return_str + "\n%s%s %s" % (tabindent_str,
                                                          key, value)
             if cookie is True:

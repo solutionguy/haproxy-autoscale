@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 import yaml
 
 import haproxy_autoscale
-from boto.ec2.connection import EC2Connection
+import boto3
 
 BASE_DIR_STR = os.path.realpath(__file__)
 INSTANCE_DATA_PATH=os.path.join(os.path.dirname(BASE_DIR_STR),
@@ -32,9 +32,9 @@ class templateTestCase(unittest.TestCase):
             raise RuntimeError('No haproxy binary found in path')
 
         logging.NullHandler
-        data_filehandle = open(INSTANCE_DATA_PATH)
-        self.mock_data = yaml.safe_load(data_filehandle)
-        mock_sg_one_str = self.mock_data.keys()[0]
+        with open(INSTANCE_DATA_PATH) as data_filehandle:
+            self.mock_data = yaml.safe_load(data_filehandle)
+        mock_sg_one_str = list(self.mock_data.keys())[0]
         mock_instances_sg_one = []
         for instance_data in self.mock_data[mock_sg_one_str]:
             mock_instances_sg_one.append(BotoEc2InstanceMock(
